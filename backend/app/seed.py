@@ -40,7 +40,10 @@ def seed_if_empty() -> None:
             ("10.33.0.10", 1, "aa:33:01:00:00:01", "占用", t0),
         )
         conn.execute(
-            "INSERT INTO policy(id, lease_sec, t1_ratio, t2_ratio, early_renew, sticky_ip, conflict_probe, stop_grant) VALUES (1,300,0.5,0.875,'是','否','否','否')"
+            "INSERT INTO policy(id, lease_sec, t1_ratio, t2_ratio, early_renew, sticky_ip, conflict_probe, stop_grant, t2_fail_fallback) VALUES (1,300,0.5,0.875,'是','否','否','否','降级重谈')"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO fixtures(id, t2_fail_jia) VALUES (1, '卸夹')"
         )
         conn.execute(
             "INSERT INTO events(kind, detail, at) VALUES (?,?,?)",

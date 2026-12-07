@@ -64,7 +64,8 @@ def init_schema() -> None:
               t1_at TEXT NOT NULL,
               t2_at TEXT NOT NULL,
               expire_at TEXT NOT NULL,
-              xid TEXT NOT NULL
+              xid TEXT NOT NULL,
+              t2_failed TEXT NOT NULL DEFAULT '否'
             );
             CREATE TABLE IF NOT EXISTS renewals(
               id INTEGER PRIMARY KEY,
@@ -96,7 +97,12 @@ def init_schema() -> None:
               early_renew TEXT NOT NULL,
               sticky_ip TEXT NOT NULL,
               conflict_probe TEXT NOT NULL,
-              stop_grant TEXT NOT NULL
+              stop_grant TEXT NOT NULL,
+              t2_fail_fallback TEXT NOT NULL DEFAULT '降级重谈'
+            );
+            CREATE TABLE IF NOT EXISTS fixtures(
+              id INTEGER PRIMARY KEY CHECK(id=1),
+              t2_fail_jia TEXT NOT NULL DEFAULT '卸夹'
             );
             CREATE TABLE IF NOT EXISTS occupancy(
               id INTEGER PRIMARY KEY,
@@ -114,3 +120,18 @@ def init_schema() -> None:
             );
             '''
         )
+        _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """对旧库做增量迁移：缺列补列、缺表行补行，幂等。"""
+    policy_cols = {r["name"] for r in conn.execute("PRAGMA table_info(policy)").fetchall()}
+    if "t2_fail_fallback" not in policy_cols:
+        conn.execute("ALTER TABLE policy ADD COLUMN t2_fail_fallback TEXT NOT NULL DEFAULT '降级重谈'")
+    conn.execute(
+        "INSERT OR IGNORE INTO fixtures(id, t2_fail_jia) VALUES (1, '卸夹')"
+    )
+    #  leases 表的 T2 失败标记列（旧库补列）
+    lease_cols = {r["name"] for r in conn.execute("PRAGMA table_info(leases)").fetchall()}
+    if "t2_failed" not in lease_cols:
+        conn.execute("ALTER TABLE leases ADD COLUMN t2_failed TEXT NOT NULL DEFAULT '否'")

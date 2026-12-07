@@ -14,6 +14,11 @@ class PolicyBody(BaseModel):
     粘滞地址: str | None = None
     冲突探测: str | None = None
     止授: str | None = None
+    T2失败后路: str | None = None
+
+
+class FixtureBody(BaseModel):
+    上夹: bool
 
 
 class DiscoverBody(BaseModel):
@@ -76,6 +81,16 @@ def renewals():
     return svc.list_renewals()
 
 
+@router.get("/夹具")
+def fixtures():
+    return svc.list_fixtures()
+
+
+@router.post("/夹具/t2-fail-jia")
+def t2_fail_jia(body: FixtureBody):
+    return svc.set_t2_fail_jia(body.上夹)
+
+
 @router.post("/续租鼓/续")
 def renew(body: RenewBody):
     try:
@@ -130,6 +145,7 @@ def policy_set(body: PolicyBody):
         "粘滞地址": "sticky_ip",
         "冲突探测": "conflict_probe",
         "止授": "stop_grant",
+        "T2失败后路": "t2_fail_fallback",
     }
     fields = {}
     for zh, en in mapping.items():

@@ -10,10 +10,10 @@ export default function Leases() {
       <p className="lead">已绑定租约与 T1/T2/到期。续租鼓和到期镰都认这里的 ID。</p>
       <div className="panel">
         <table>
-          <thead><tr><th>ID</th><th>客户端</th><th>IP</th><th>态</th><th>绑定</th><th>T1</th><th>T2</th><th>到期</th></tr></thead>
+          <thead><tr><th>ID</th><th>客户端</th><th>IP</th><th>态</th><th>T2失败</th><th>绑定</th><th>T1</th><th>T2</th><th>到期</th></tr></thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id}><td>{r.id}</td><td>{r.client_id}</td><td>{r.ip}</td><td>{r.state}</td><td>{r.bound_at}</td><td>{r.t1_at}</td><td>{r.t2_at}</td><td>{r.expire_at}</td></tr>
+              <tr key={r.id} className={r.t2_failed === "是" ? "row-danger" : ""}><td>{r.id}</td><td>{r.client_id}</td><td>{r.ip}</td><td>{r.state}</td><td>{r.t2_failed === "是" ? "是" : "否"}</td><td>{r.bound_at}</td><td>{r.t1_at}</td><td>{r.t2_at}</td><td>{r.expire_at}</td></tr>
             ))}
           </tbody>
         </table>

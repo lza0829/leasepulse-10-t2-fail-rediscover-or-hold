@@ -17,9 +17,11 @@ export function formatResult(x) {
   if (x.到期) parts.push(`到期 ${x.到期}`);
   if (x.lease_sec != null) {
     parts.push(
-      `租约${x.lease_sec}秒 · T1 ${x.t1_ratio} · T2 ${x.t2_ratio} · 提前续${x.early_renew} · 粘滞${x.sticky_ip} · 冲突${x.conflict_probe} · 止授${x.stop_grant}`,
+      `租约${x.lease_sec}秒 · T1 ${x.t1_ratio} · T2 ${x.t2_ratio} · 提前续${x.early_renew} · 粘滞${x.sticky_ip} · 冲突${x.conflict_probe} · 止授${x.stop_grant} · T2后路${x.t2_fail_fallback ?? "降级重谈"}`,
     );
   }
+  if (x.T2失败后路 != null) parts.push(`T2后路 ${x.T2失败后路}`);
+  if (x.t2_fail_jia != null) parts.push(`t2-fail-jia ${x.t2_fail_jia}`);
   if (x.对齐 != null) {
     parts.push(x.对齐 ? "授址与占用合缝" : "授址与占用撕裂");
     if (x.授址绑定数 != null) parts.push(`绑定${x.授址绑定数}`);

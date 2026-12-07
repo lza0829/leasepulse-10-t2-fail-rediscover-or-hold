@@ -11,6 +11,7 @@ export default function Policy() {
   const [sticky, setSticky] = useState("否");
   const [probe, setProbe] = useState("否");
   const [stop, setStop] = useState("否");
+  const [t2Fallback, setT2Fallback] = useState("降级重谈");
   const [msg, setMsg] = useState("");
   const load = async () => {
     const p = await api.policy();
@@ -22,6 +23,7 @@ export default function Policy() {
     setSticky(p.sticky_ip);
     setProbe(p.conflict_probe);
     setStop(p.stop_grant);
+    setT2Fallback(p.t2_fail_fallback || "降级重谈");
   };
   useEffect(() => {
     load().catch(console.error);
@@ -29,7 +31,7 @@ export default function Policy() {
   return (
     <div className="page">
       <h1>脉钉板</h1>
-      <p className="lead">租约时长与续租节奏。止授会挡住新 Discover/Ack；粘滞与冲突探测影响选址。</p>
+      <p className="lead">租约时长与续租节奏。止授会挡住新 Discover/Ack；粘滞与冲突探测影响选址。T2 失败后路只管 T2 续租明确失败之后的走法，不是在绑健康再索，也不靠止授冒充。</p>
       <div className="panel">
         <div className="row">
           <label>
@@ -72,6 +74,13 @@ export default function Policy() {
               <option>是</option>
             </select>
           </label>
+          <label>
+            T2失败后路
+            <select value={t2Fallback} onChange={(e) => setT2Fallback(e.target.value)}>
+              <option value="降级重谈">降级重谈（可再 Discover 出 Offer）</option>
+              <option value="死守到到期">死守到到期（拒再索，原到期不拉长）</option>
+            </select>
+          </label>
           <button
             onClick={async () => {
               const r = await api.setPolicy({
@@ -82,6 +91,7 @@ export default function Policy() {
                 粘滞地址: sticky,
                 冲突探测: probe,
                 止授: stop,
+                T2失败后路: t2Fallback,
               });
               setMsg("已钉上 · " + formatResult(r));
               await load();
@@ -122,6 +132,10 @@ export default function Policy() {
             <div className="cell">
               <div className="n">{pol.stop_grant}</div>
               <div className="l">止授</div>
+            </div>
+            <div className="cell">
+              <div className="n">{pol.t2_fail_fallback}</div>
+              <div className="l">T2失败后路</div>
             </div>
           </div>
         )}

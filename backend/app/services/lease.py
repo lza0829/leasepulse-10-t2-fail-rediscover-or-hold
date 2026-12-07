@@ -2,6 +2,12 @@ from __future__ import annotations
 from app.db import db
 from app.services.common import add_seconds, ip_from_pool, now, row, rows
 
+# t2-fail-jia 专用夹具只作用于端甲-1（种子客户端 id=1）
+T2_FAIL_JIA_CLIENT = 1
+T2_FAIL_JIA_NAME = "t2-fail-jia"
+T2_FALLBACK_CHOICES = ("降级重谈", "死守到到期")
+ACTIVE_LEASE_STATES = ("绑定", "续租中", "将到期")
+
 
 def log(conn, kind: str, detail: str) -> None:
     conn.execute("INSERT INTO events(kind, detail, at) VALUES (?,?,?)", (kind, detail, now()))
@@ -9,6 +15,18 @@ def log(conn, kind: str, detail: str) -> None:
 
 def policy(conn) -> dict:
     return row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+
+
+def _t2_hold_lease(conn, client_id: int) -> dict | None:
+    """该客户端是否有一条已吃 T2 失败、仍未到期回收的在绑租约（死守窗口判定）。"""
+    placeholders = ",".join("?" for _ in ACTIVE_LEASE_STATES)
+    return row(
+        conn.execute(
+            f"SELECT * FROM leases WHERE client_id=? AND t2_failed='是' "
+            f"AND state IN ({placeholders}) ORDER BY id DESC LIMIT 1",
+            (client_id, *ACTIVE_LEASE_STATES),
+        ).fetchone()
+    )
 
 
 def list_pools() -> list[dict]:
@@ -56,19 +74,37 @@ def list_events() -> list[dict]:
         return rows(conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 80").fetchall())
 
 
+def list_fixtures() -> dict:
+    with db() as conn:
+        return row(conn.execute("SELECT * FROM fixtures WHERE id=1").fetchone())
+
+
+def set_t2_fail_jia(armed: bool) -> dict:
+    """上夹/卸夹 t2-fail-jia：上夹后，端甲-1 的下一次 T2 续租会明确失败，单次触发后自动卸夹。"""
+    state = "上夹" if armed else "卸夹"
+    with db() as conn:
+        conn.execute("UPDATE fixtures SET t2_fail_jia=? WHERE id=1", (state,))
+        log(conn, "夹具", f"{T2_FAIL_JIA_NAME} {state}（仅作用于端甲-1 的下一次 T2）")
+        return row(conn.execute("SELECT * FROM fixtures WHERE id=1").fetchone())
+
+
 def get_policy() -> dict:
     with db() as conn:
         return policy(conn)
 
 
 def set_policy(fields: dict) -> dict:
-    allowed = {"lease_sec", "t1_ratio", "t2_ratio", "early_renew", "sticky_ip", "conflict_probe", "stop_grant"}
+    allowed = {"lease_sec", "t1_ratio", "t2_ratio", "early_renew", "sticky_ip", "conflict_probe", "stop_grant", "t2_fail_fallback"}
     vals = {k: v for k, v in fields.items() if k in allowed}
     if not vals:
         raise ValueError("无有效字段")
+    if "t2_fail_fallback" in vals and vals["t2_fail_fallback"] not in T2_FALLBACK_CHOICES:
+        raise ValueError("T2 失败后路只允许 降级重谈 / 死守到到期")
     sets = ", ".join(f"{k}=?" for k in vals)
     with db() as conn:
         conn.execute(f"UPDATE policy SET {sets} WHERE id=1", tuple(vals.values()))
+        if "t2_fail_fallback" in vals:
+            log(conn, "T2后路", f"拨位={vals['t2_fail_fallback']}")
         log(conn, "脉钉", str(vals))
         return policy(conn)
 
@@ -121,6 +157,17 @@ def discover(client_id: int, xid: str) -> dict:
         client = row(conn.execute("SELECT * FROM clients WHERE id=?", (client_id,)).fetchone())
         if not client:
             raise ValueError("无此客户端")
+        # T2 失败后路=死守到到期：该客户端自己的在绑租约吃过 T2 失败且未到期回收前，
+        # 禁止靠再 Discover 重谈延长占用。与止授（全局）和在绑健康再索是不同的闸。
+        if pol.get("t2_fail_fallback") == "死守到到期":
+            held = _t2_hold_lease(conn, client_id)
+            if held:
+                conn.execute(
+                    "INSERT INTO naks(client_id, reason, at) VALUES (?,?,?)",
+                    (client_id, f"T2失败死守期拒再索 lease={held['id']} 原到期{held['expire_at']}", now()),
+                )
+                log(conn, "拒授", f"client={client_id} T2失败死守期拒 Discover lease={held['id']}")
+                return {"结果": "拒授", "说明": "T2失败死守期：原到期前不得再索址重谈"}
         pool_id = client["preferred_pool_id"] or 1
         pool = row(conn.execute("SELECT * FROM pools WHERE id=?", (pool_id,)).fetchone())
         ip = _pick_ip(conn, pool, client)
@@ -170,6 +217,21 @@ def request_ack(offer_id: int, requested_ip: str | None = None) -> dict:
         off = row(conn.execute("SELECT * FROM offers WHERE id=?", (offer_id,)).fetchone())
         if not off or off["state"] != "待确认":
             raise ValueError("无有效 Offer")
+        # 死守档：T2 失败窗口内连 Ack 也堵，防止靠半协商 Ack 把到期拉长
+        if pol.get("t2_fail_fallback") == "死守到到期":
+            held = _t2_hold_lease(conn, off["client_id"])
+            if held:
+                conn.execute(
+                    "INSERT INTO naks(client_id, reason, at) VALUES (?,?,?)",
+                    (off["client_id"], f"T2失败死守期拒Ack lease={held['id']}", now()),
+                )
+                conn.execute("UPDATE offers SET state='作废' WHERE id=?", (offer_id,))
+                conn.execute(
+                    "UPDATE half_nego SET state='失败' WHERE offer_id=? AND state='进行中'",
+                    (offer_id,),
+                )
+                log(conn, "拒授", f"client={off['client_id']} T2失败死守期拒 Ack offer={offer_id}")
+                return {"结果": "拒授", "说明": "T2失败死守期：原到期前不得 Ack 重谈"}
         req_ip = requested_ip or off["ip"]
         if req_ip != off["ip"]:
             conn.execute(
@@ -230,6 +292,40 @@ def renew(lease_id: int, kind: str = "T1") -> dict:
             )
             log(conn, "续租", f"拒提前 lease={lease_id}")
             return {"结果": "拒绝", "说明": "禁止提前续租"}
+        fixture = row(conn.execute("SELECT * FROM fixtures WHERE id=1").fetchone())
+        fixture_armed = bool(fixture and fixture.get("t2_fail_jia") == "上夹")
+        if kind == "T2" and fixture_armed and lease["client_id"] == T2_FAIL_JIA_CLIENT:
+            # t2-fail-jia：让这一次 T2 续租明确失败。
+            # 原绑定、原 T1/T2/原到期一律不动；只落失败迹并标记租约吃过 T2 失败；单次触发后自动卸夹。
+            original_expire = lease["expire_at"]
+            conn.execute(
+                "UPDATE leases SET t2_failed='是' WHERE id=?",
+                (lease_id,),
+            )
+            conn.execute(
+                "INSERT INTO renewals(lease_id, kind, result, detail, at) VALUES (?,?,?,?,?)",
+                (
+                    lease_id,
+                    "T2",
+                    "失败",
+                    f"t2-fail-jia 拨入致 T2 续租失败；原到期 {original_expire} 不变",
+                    now(),
+                ),
+            )
+            conn.execute("UPDATE fixtures SET t2_fail_jia='卸夹' WHERE id=1")
+            fallback = pol.get("t2_fail_fallback", "降级重谈")
+            log(
+                conn,
+                "续租",
+                f"T2失败 lease={lease_id} client={lease['client_id']} 夹具={T2_FAIL_JIA_NAME} 后路={fallback} 原到期={original_expire}",
+            )
+            return {
+                "结果": "失败",
+                "租约ID": lease_id,
+                "种类": "T2",
+                "说明": f"T2 续租失败（{T2_FAIL_JIA_NAME}），原到期 {original_expire} 不变",
+                "T2失败后路": fallback,
+            }
         if pol.get("stop_grant") == "是" and lease["state"] == "绑定":
             # stop_grant blocks new grants; renew of bound still allowed unless we say otherwise
             pass
@@ -238,7 +334,7 @@ def renew(lease_id: int, kind: str = "T1") -> dict:
         t2 = int(lease_sec * float(pol["t2_ratio"]))
         t0 = now()
         conn.execute(
-            "UPDATE leases SET state='续租中', bound_at=?, t1_at=?, t2_at=?, expire_at=? WHERE id=?",
+            "UPDATE leases SET state='续租中', bound_at=?, t1_at=?, t2_at=?, expire_at=?, t2_failed='否' WHERE id=?",
             (t0, add_seconds(t0, t1), add_seconds(t0, t2), add_seconds(t0, lease_sec), lease_id),
         )
         conn.execute(
@@ -258,7 +354,7 @@ def expire_reclaim(lease_id: int) -> dict:
         lease = row(conn.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone())
         if not lease:
             raise ValueError("无此租约")
-        conn.execute("UPDATE leases SET state='已回收' WHERE id=?", (lease_id,))
+        conn.execute("UPDATE leases SET state='已回收', t2_failed='否' WHERE id=?", (lease_id,))
         conn.execute("DELETE FROM occupancy WHERE lease_id=?", (lease_id,))
         log(conn, "回收", f"lease={lease_id} ip={lease['ip']}")
         return {"结果": "完成", "IP": lease["ip"]}
